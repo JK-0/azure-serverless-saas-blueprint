@@ -1,0 +1,41 @@
+# Copy to .github/workflows/ in your application's repository, together with
+# scripts/free_tier_guard.py. Stops the apps at 80% of the monthly free
+# allowance and starts them again the next month.
+name: Free tier guard
+
+on:
+  schedule:
+    - cron: '17 0,6,12,18 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report usage, change nothing
+        type: boolean
+        default: true
+
+concurrency:
+  group: free-tier-guard
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Check usage
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: >
+          python3 scripts/free_tier_guard.py
+          --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group orbit-rg
+          --apps orbit-web orbit-api ${{ inputs.dry_run && '--dry-run' || '' }}

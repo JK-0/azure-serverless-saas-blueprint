@@ -1,0 +1,95 @@
+# Copy to .github/workflows/ in your application's repository, together with
+# scripts/deploy.sh. Builds one image and rolls it out to every app and job.
+#
+# Secrets:   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (from
+#            terraform output github_settings), REGISTRY_PULL_TOKEN (a token that
+#            can only read packages), and your application's own secrets.
+# Variables aren't masked in logs. Keep anything sensitive in a secret.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+# Queue, don't cancel: Azure refuses a change while another is in progress.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+env:
+  RESOURCE_GROUP: orbit-rg
+  # The image name must be lowercase. The tag is new on every run, so each run
+  # creates a new revision and picks up changed secrets.
+  IMAGE: ghcr.io/your-org/your-app:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+  REGISTRY_SERVER: ghcr.io
+  REGISTRY_USER: your-org
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        env:
+          # Build metadata includes the pusher's email. Keep it out of public logs.
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: false
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          push: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+      # Run database migrations here, from the new image, before the apps change.
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install the Container Apps extension
+        run: az extension add --name containerapp --upgrade --only-show-errors
+
+      # Give each step only the secrets it needs. SECRETS must list the same names
+      # as the app's "secrets" in Terraform.
+      - name: Deploy web
+        env:
+          SECRETS: SECRET_KEY DATABASE_URL LLM_API_KEY
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PULL_TOKEN }}
+        run: scripts/deploy.sh app orbit-web "$IMAGE"
+
+      - name: Deploy api
+        env:
+          SECRETS: SECRET_KEY DATABASE_URL
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PULL_TOKEN }}
+        run: scripts/deploy.sh app orbit-api "$IMAGE"
+
+      - name: Deploy daily-report
+        env:
+          SECRETS: SECRET_KEY DATABASE_URL
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PULL_TOKEN }}
+        run: scripts/deploy.sh job orbit-daily-report "$IMAGE"

@@ -1,0 +1,11 @@
+# Copy this file to backend.tf, set your names, then run:
+# terraform init -migrate-state. See "Remote state" in docs/operations.md.
+terraform {
+  backend "azurerm" {
+    resource_group_name  = "CHANGE-ME-tfstate-rg"
+    storage_account_name = "CHANGEMEtfstate"
+    container_name       = "tfstate"
+    key                  = "serverless-saas.tfstate"
+    use_azuread_auth     = true
+  }
+}
